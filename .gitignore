@@ -1,0 +1,31 @@
+# --- Build artifacts ---
+*.o
+*.a
+*.elf
+*.prx
+*.sym
+*.map
+
+# PSPSDK / EBOOT packaging output
+EBOOT.PBP
+PARAM.SFO
+BOOT.BIN
+*.SFO
+*.PBP
+
+# Test / scratch artifacts
+test-ftp
+
+# --- Secrets (private host keys) ---
+hostkey.pem
+hostkey.der
+*.pem
+*.der
+*.key
+
+# --- Editor / OS cruft ---
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/
