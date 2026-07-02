@@ -8,8 +8,9 @@
 #include <string.h>
 
 #include "net.h"
+#include "ui.h"
 
-#define printf pspDebugScreenPrintf
+#define printf ui_logf
 
 static int g_net_ready = 0;
 

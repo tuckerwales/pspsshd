@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container: pspdev/pspdev:latest
+    defaults:
+      run:
+        shell: sh
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pin wolfSSH to a stable tag so release binaries are reproducible.
+      - name: Build EBOOT.PBP
+        uses: ./.github/actions/build
+        with:
+          wolfssh-ref: v1.4.20-stable
+
+      - name: Package release assets
+        run: |
+          apk add --no-cache zip
+          version="${GITHUB_REF_NAME}"
+          # Memory Stick-ready layout: unzip at the root of the PSP's ms0:.
+          mkdir -p "dist/PSP/GAME/PSPSSH"
+          cp EBOOT.PBP "dist/PSP/GAME/PSPSSH/EBOOT.PBP"
+          ( cd dist && zip -r "../psp-ssh-${version}.zip" PSP )
+          cp EBOOT.PBP "psp-ssh-${version}-EBOOT.PBP"
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            psp-ssh-*.zip
+            psp-ssh-*-EBOOT.PBP
+          generate_release_notes: true
+          fail_on_unmatched_files: true

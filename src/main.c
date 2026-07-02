@@ -8,6 +8,7 @@
 #include "config.h"
 #include "net.h"
 #include "ssh_server.h"
+#include "ui.h"
 
 #ifndef PSP_SSH_BUILD_ID
 #define PSP_SSH_BUILD_ID "unknown"
@@ -17,7 +18,7 @@ PSP_MODULE_INFO("PSPSSH", PSP_MODULE_USER, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER);
 PSP_HEAP_SIZE_KB(-256);
 
-#define printf pspDebugScreenPrintf
+#define printf ui_logf
 
 static volatile int g_exit_requested = 0;
 
@@ -79,6 +80,10 @@ static int should_exit(void)
         g_exit_requested = 1;
     }
 
+    /* The idle accept loop polls this ~4x/second; refresh the display here so
+     * the status LED keeps pulsing while we wait for a client. */
+    ui_render();
+
     return g_exit_requested != 0;
 }
 
@@ -90,19 +95,23 @@ int main(int argc, char* argv[])
     char ip[32] = {0};
     PspSshServerConfig ssh_config;
 
-    pspDebugScreenInit();
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
     setup_callbacks();
+
+    ui_init();
+    ui_set_build(PSP_SSH_BUILD_ID);
+    ui_set_state(UI_STATE_BOOT);
+
+    printf("PSP SSH Server");
+    printf("Build: %s", PSP_SSH_BUILD_ID);
     set_performance_clocks();
 
-    printf("PSP SSH Server\n");
-    printf("Build: %s\n", PSP_SSH_BUILD_ID);
-    printf("Press START to stop the server when idle.\n\n");
-
+    ui_set_state(UI_STATE_NET);
     if (psp_net_init(PSP_SSH_NET_CONFIG, ip, sizeof(ip)) != 0) {
-        printf("\nNetwork setup failed.\n");
-        printf("Check that Wi-Fi is enabled and profile %d exists.\n",
+        ui_set_state(UI_STATE_ERROR);
+        printf("Network setup failed.");
+        printf("Check that Wi-Fi is enabled and profile %d exists.",
                PSP_SSH_NET_CONFIG);
         sceKernelSleepThread();
         return 1;
@@ -115,13 +124,16 @@ int main(int argc, char* argv[])
     ssh_config.ip_address = ip;
     ssh_config.port = PSP_SSH_PORT;
 
-    printf("\nConnect with:\n");
-    printf("ssh -p %d %s@%s\n\n", ssh_config.port, ssh_config.username, ip);
+    ui_set_network(ip, ssh_config.port, ssh_config.username);
+    printf("Connect: ssh -p %d %s@%s", ssh_config.port, ssh_config.username,
+           ip);
 
+    ui_set_state(UI_STATE_LISTENING);
     psp_ssh_server_run(&ssh_config, should_exit);
     psp_net_shutdown();
 
-    printf("\nServer stopped. Press HOME to quit.\n");
+    ui_set_state(UI_STATE_STOPPED);
+    printf("Server stopped. Press HOME to quit.");
     sceKernelSleepThread();
     return 0;
 }

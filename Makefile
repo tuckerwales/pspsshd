@@ -1,5 +1,6 @@
 TARGET = psp-ssh
-OBJS = src/main.o src/net.o src/ssh_server.o src/entropy.o src/posix_shims.o
+OBJS = src/main.o src/net.o src/ssh_server.o src/entropy.o src/posix_shims.o \
+       src/ui.o
 
 INCDIR = include
 CFLAGS = -O2 -G0 -Wall -Wextra -DPSP_SSH_TITLE=\"PSP-SSH\" \

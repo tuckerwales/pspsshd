@@ -20,8 +20,11 @@
 
 #include "config.h"
 #include "ssh_server.h"
+#include "ui.h"
 
-#define printf pspDebugScreenPrintf
+#define printf ui_logf
+
+static int g_client_total = 0;
 
 typedef struct AuthConfig {
     const char* username;
@@ -1477,10 +1480,15 @@ int psp_ssh_server_run(const PspSshServerConfig* config,
             continue;
         }
 
+        g_client_total++;
+        ui_set_state(UI_STATE_CLIENT);
+        ui_set_clients(1, g_client_total);
         printf("Client connected.\n");
         handle_client(ctx, &auth, config, client_fd);
         sceNetInetClose(client_fd);
         printf("Client disconnected.\n");
+        ui_set_clients(0, g_client_total);
+        ui_set_state(UI_STATE_LISTENING);
     }
 
 cleanup:

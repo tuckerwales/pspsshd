@@ -4,6 +4,12 @@
   <img src="assets/ICON0.PNG" alt="PSP SSH Server icon" width="288">
 </p>
 
+<p align="center">
+  <a href="https://github.com/tuckerwales/pspsshd/actions/workflows/ci.yml">
+    <img src="https://github.com/tuckerwales/pspsshd/actions/workflows/ci.yml/badge.svg" alt="CI status">
+  </a>
+</p>
+
 A homebrew SSH server for the Sony PlayStation Portable (PSP), built on the
 PSPSDK socket stack and [wolfSSH](https://github.com/wolfSSL/wolfssh) /
 [wolfSSL](https://github.com/wolfSSL/wolfssl). It brings the PSP up on
@@ -28,10 +34,12 @@ built with SCP enabled.
 - [Prerequisites](#prerequisites)
 - [Building the dependencies (wolfSSL + wolfSSH)](#building-the-dependencies-wolfssl--wolfssh)
 - [Building the app](#building-the-app)
+- [Continuous integration and releases](#continuous-integration-and-releases)
 - [Configuration](#configuration)
 - [Host key](#host-key)
 - [Deploying to the PSP](#deploying-to-the-psp)
 - [Running](#running)
+- [The on-screen UI](#the-on-screen-ui)
 - [Connecting](#connecting)
 - [Shell command reference](#shell-command-reference)
 - [Path handling](#path-handling)
@@ -55,8 +63,10 @@ built with SCP enabled.
   `rm`, `mkdir`, `rmdir`, `df`, `info`, `help`, and `exit`.
 - **Hardware entropy** seeded from the PSP's KIRK PRNG, with a software fallback.
 - **Infrastructure Wi‑Fi** brought up automatically from a saved network profile.
-- **On-screen status display** showing IP, port, connection log, and the exact
-  `ssh` command to run.
+- **Graphical on-device dashboard** rendered directly to the framebuffer (no
+  `pspgu` dependency): a header with a live, colour-coded status LED, info
+  panels for the connection and session, the exact ready-to-paste `ssh`
+  command, and a scrolling activity log. See [The on-screen UI](#the-on-screen-ui).
 - Produces a standard `EBOOT.PBP` with a custom XMB icon that runs from
   `ms0:/PSP/GAME/PSPSSH/`.
 
@@ -67,9 +77,11 @@ The application is split into a handful of small, single-purpose modules:
 | File | Responsibility |
 | --- | --- |
 | `assets/ICON0.PNG` | PSP XMB icon embedded into `EBOOT.PBP`. |
-| `src/main.c` | Entry point. Initializes the debug screen, registers the exit callback (HOME), boosts the CPU/bus clocks, brings up the network, fills in the SSH config, and runs the server loop. Polls the **START** button while idle so the server can stop cleanly. |
+| `src/main.c` | Entry point. Initializes the GUI, registers the exit callback (HOME), boosts the CPU/bus clocks, brings up the network, fills in the SSH config, and runs the server loop. Drives the UI state (boot → connecting → listening → client) and polls the **START** button while idle so the server can stop cleanly. |
+| `src/ui.c` | The on-device graphical interface: a double-buffered software framebuffer renderer with an embedded 8×12 bitmap font, gradient background, rounded panels, the status LED, and the activity-log ring buffer. All the debug messages that used to print as raw text are routed here via `ui_logf`. |
+| `include/font_8x12.h` | Auto-generated 8×12 bitmap font (printable ASCII) used by the renderer. |
 | `src/net.c` | Loads the `COMMON`/`INET` net modules, initializes the network stack (`sceNetInit`, `sceNetInetInit`, `sceNetApctlInit`), connects to a saved Wi‑Fi profile, waits for an IP, and reports it back. Also tears everything down on shutdown. |
-| `src/ssh_server.c` | The bulk of the program: wolfSSH context setup, the socket I/O callbacks, password auth, the `accept` state machine (including SCP), the command interpreter, and every shell command. |
+| `src/ssh_server.c` | The bulk of the program: wolfSSH context setup, the socket I/O callbacks, password auth, the `accept` state machine (including SCP), the command interpreter, and every shell command. Reports client connect/disconnect transitions to the UI. |
 | `src/entropy.c` | `psp_ssh_generate_seed()` — the custom RNG seed source wolfSSL calls via `CUSTOM_RAND_GENERATE_SEED`. Uses the KIRK hardware PRNG (`sceUtilsBufferCopyWithRange` / `KIRK_CMD_PRNG`) and falls back to a mixed software PRNG if the hardware call fails. |
 | `src/posix_shims.c` | Implements `pread`, `pwrite`, and `utimes`, which wolfSSL/wolfSSH (and the SCP code) reference but PSP newlib does not provide. |
 
@@ -105,9 +117,12 @@ psp-ssh/
 │   ├── config.h                  # Compile-time defaults (user, port, paths…)
 │   ├── net.h                     # Network init/shutdown API
 │   ├── ssh_server.h              # Server config struct + entry point
+│   ├── ui.h                      # On-device GUI API
+│   ├── font_8x12.h               # Generated bitmap font for the GUI
 │   └── wolfssl_psp_seed.h        # Header injected into the wolfSSL build
 └── src/
     ├── main.c                    # Entry point, callbacks, server loop driver
+    ├── ui.c                      # Software-rendered on-device dashboard
     ├── net.c                     # Wi-Fi / network stack bring-up
     ├── ssh_server.c              # wolfSSH server + command shell
     ├── entropy.c                 # KIRK PRNG seed source for wolfSSL
@@ -221,6 +236,67 @@ make WOLFSSL_PREFIX=/opt/pspdev/psp WOLFSSH_PREFIX=/opt/pspdev/psp
 Useful targets inherited from the PSPSDK build system: `make` (build), and
 `make clean` (remove objects and packaging output).
 
+## Continuous integration and releases
+
+GitHub Actions builds the project in the official
+[`pspdev/pspdev`](https://hub.docker.com/r/pspdev/pspdev) toolchain container, so
+CI reproduces the same cross-compilation described above without any local
+setup.
+
+| Workflow | File | Trigger | What it does |
+| --- | --- | --- | --- |
+| **CI** | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Push to `main`, pull requests, manual dispatch | Builds wolfSSL/wolfSSH and the app, then uploads `EBOOT.PBP` as a build artifact. |
+| **Release** | [`.github/workflows/release.yml`](.github/workflows/release.yml) | Push of a `v*` tag (or manual dispatch) | Builds, packages, and publishes a GitHub Release with auto-generated notes. |
+
+Both workflows share [`.github/actions/build`](.github/actions/build), a
+composite action that installs the autotools, restores or rebuilds the
+wolfSSL/wolfSSH libraries, and runs `make`. The heavyweight dependency build is
+handled by [`scripts/build-wolf.sh`](scripts/build-wolf.sh) and cached between
+runs (keyed on the wolf versions and the script itself), so most builds skip
+straight to compiling the app.
+
+### Cutting a release
+
+Push a semver tag and the release workflow does the rest:
+
+```sh
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The published release includes:
+
+- `psp-ssh-<tag>-EBOOT.PBP` — the raw EBOOT.
+- `psp-ssh-<tag>.zip` — a Memory Stick-ready `PSP/GAME/PSPSSH/EBOOT.PBP`
+  layout; unzip it at the root of the PSP's `ms0:`. (You still need to supply
+  your own [`hostkey.der`](#host-key) — it is never bundled.)
+
+The dependency versions are configurable via the composite action's
+`wolfssl-ref` / `wolfssh-ref` inputs (and the `WOLFSSL_REF` / `WOLFSSH_REF`
+environment variables when running `scripts/build-wolf.sh` locally). The release
+workflow pins wolfSSH to a `*-stable` tag for reproducible binaries; adjust it
+there if you need a different version.
+
+### Testing the workflows locally with act
+
+The workflows run cleanly under [`act`](https://github.com/nektos/act), which is
+handy for iterating without pushing. A few notes specific to this setup:
+
+```sh
+act -j build                                   # run the CI build
+act -j build --artifact-server-path /tmp/act   # ...and exercise the artifact upload
+act push -j release                            # run the release build (no publish)
+```
+
+- On Apple Silicon, add `--container-architecture linux/amd64`; the pspdev
+  image is amd64-only and runs under emulation (slower).
+- `--artifact-server-path` is required for the `upload-artifact` step: without
+  it, `act` has no artifact backend and that step fails with
+  `Unable to get the ACTIONS_RUNTIME_TOKEN`. This is an `act` limitation only —
+  it works unconditionally on GitHub-hosted runners.
+- `act` does not persist `actions/cache` between runs, so it rebuilds
+  wolfSSL/wolfSSH every time; the cache only helps on GitHub.
+
 ## Configuration
 
 Compile-time defaults live in [`include/config.h`](include/config.h). Each is a
@@ -274,13 +350,8 @@ instead.
 
 ## Running
 
-Launch **PSP SSH Server** from the PSP's Game menu. The screen reports each
-step as it happens:
-
-- network module loading and APCTL state transitions,
-- the assigned **IP address** and **listening port**,
-- the exact `ssh` command to paste into your client,
-- a live log of connections, auth attempts, and session activity.
+Launch **PSP SSH Server** from the PSP's Game menu. The graphical dashboard
+comes up immediately and updates live as the server works.
 
 Controls:
 
@@ -288,8 +359,35 @@ Controls:
   interrupt an active SSH/SCP session.
 - **HOME** — quit back to the XMB (triggers the exit callback).
 
-If network setup fails, the screen explains that Wi‑Fi must be enabled and that
-the configured profile must exist, then halts.
+If network setup fails, the status LED turns red and the log explains that
+Wi‑Fi must be enabled and that the configured profile must exist, then halts.
+
+## The on-screen UI
+
+The app renders a full 480×272 dashboard on the PSP itself rather than the plain
+debug-text console. It is a self-contained software framebuffer renderer (double
+buffered, ABGR8888, no `pspgu` required) using an embedded 8×12 bitmap font, so
+it has no extra runtime dependencies.
+
+Layout:
+
+- **Header** — the title and a status **LED** whose colour tracks the server
+  state: blue while booting, amber while joining Wi‑Fi, **green when listening**,
+  cyan while a client is connected, grey when stopped, and red on a fatal error.
+  A matching state badge sits on the right.
+- **Connection panel** — the assigned **IP address**, the **listening port**,
+  and the negotiated cipher family.
+- **Session panel** — the accepted username, the auth method, and a live peer
+  counter (active now / total seen).
+- **`ssh` command strip** — the exact command to paste into your client,
+  e.g. `ssh -p 2222 psp@192.168.1.42`.
+- **Activity log** — a scrolling ring buffer of every event: network bring-up,
+  connections, auth attempts, session type, and shutdown codes. The newest line
+  is highlighted and older lines fade out.
+- **Footer** — the **START**/**HOME** key hints and the build ID.
+
+Every diagnostic message the server produces is routed into the activity log, so
+nothing is lost compared with the old text console.
 
 ## Connecting
 

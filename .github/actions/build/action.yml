@@ -1,0 +1,54 @@
+name: Build PSP SSH server
+description: >-
+  Cross-compile the wolfSSL/wolfSSH dependencies (cached) and package the
+  EBOOT.PBP. Must run inside the pspdev/pspdev container.
+
+inputs:
+  wolfssl-ref:
+    description: git ref of wolfSSL to build
+    default: v5.7.0-stable
+  wolfssh-ref:
+    description: git ref of wolfSSH to build (pin a *-stable tag for releases)
+    default: master
+
+runs:
+  using: composite
+  steps:
+    - name: Install build dependencies
+      shell: sh
+      # Beyond the obvious build tools, the pspdev image (Alpine + busybox) is
+      # missing a few things the workflow needs:
+      #   coreutils - `cut`, which wolfSSL's configure uses to generate its
+      #               user-options header (busybox `cut` is not enough).
+      #   tar       - GNU tar; actions/cache invokes `tar --posix`, which
+      #               busybox tar rejects, so caching silently no-ops without it.
+      #   nodejs    - lets JavaScript actions (cache, upload-artifact, gh-release)
+      #               run under local `act`, which executes them inside the
+      #               container. GitHub-hosted runners inject their own node, so
+      #               this is a harmless no-op there.
+      run: apk add --no-cache git autoconf automake libtool make coreutils tar nodejs
+
+    # PSPDEV lives at /usr/local/pspdev in the pspdev/pspdev image. Cache only
+    # the wolf artifacts so we don't clobber the rest of the toolchain prefix.
+    - name: Restore cached wolfSSL/wolfSSH
+      id: wolf-cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          /usr/local/pspdev/psp/include/wolfssl
+          /usr/local/pspdev/psp/include/wolfssh
+          /usr/local/pspdev/psp/lib/libwolfssl.*
+          /usr/local/pspdev/psp/lib/libwolfssh.*
+        key: wolf-${{ inputs.wolfssl-ref }}-${{ inputs.wolfssh-ref }}-${{ hashFiles('scripts/build-wolf.sh') }}
+
+    - name: Build wolfSSL/wolfSSH
+      if: steps.wolf-cache.outputs.cache-hit != 'true'
+      shell: sh
+      env:
+        WOLFSSL_REF: ${{ inputs.wolfssl-ref }}
+        WOLFSSH_REF: ${{ inputs.wolfssh-ref }}
+      run: ./scripts/build-wolf.sh
+
+    - name: Build EBOOT.PBP
+      shell: sh
+      run: make
